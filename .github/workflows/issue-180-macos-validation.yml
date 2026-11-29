@@ -1,0 +1,68 @@
+name: Issue 180 macOS verification
+
+on:
+  push:
+    branches: [codex/issue-180-macos-validation]
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 469d9701ab37bf1c0d413ce02e9944aa115eb674
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.15.0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+
+      - run: sw_vers && uname -m && git rev-parse HEAD && node --version && pnpm --version
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run tests/pdf-arxiv.test.ts
+
+      - name: Inspect a pinned PDF page
+        run: >-
+          pnpm bench:pdf:arxiv --ids 2611.23990v1 --page 8
+          --expect-pdf-sha256 17f9c92bce86b0a0108e24ffa773ce9c0ffffe3506b10ddf0f1ff62df0f4127a
+          --out-dir bench/results/arxiv/macos-layout
+
+      - name: Repeat the same inspection offline
+        run: >-
+          pnpm bench:pdf:arxiv --offline --ids 2611.23990v1 --page 8
+          --expect-pdf-sha256 17f9c92bce86b0a0108e24ffa773ce9c0ffffe3506b10ddf0f1ff62df0f4127a
+          --baseline bench/results/arxiv/macos-layout/result.json --fail-on-regression
+          --out-dir bench/results/arxiv/macos-repeat
+
+      - run: pnpm exec playwright install chromium
+      - run: git fetch --no-tags https://github.com/jammaru/sakutto.git refs/tags/v1.10.0:refs/tags/v1.10.0
+
+      - name: Build the release and reproduce in Chromium
+        run: >-
+          pnpm bench:pdf:arxiv --sakutto-version v1.10.0 --ids 2611.23990v1 --page 8 --browser-repro
+          --expect-pdf-sha256 17f9c92bce86b0a0108e24ffa773ce9c0ffffe3506b10ddf0f1ff62df0f4127a
+          --out-dir bench/results/arxiv/macos-browser
+
+      - name: Verify browser output
+        run: >-
+          node --input-type=module -e 'import {readFileSync} from "node:fs";
+          const report = JSON.parse(readFileSync("bench/results/arxiv/macos-browser/result.json", "utf8"));
+          const coverage = JSON.parse(report.browser.outcome);
+          if (report.sakutto.tag !== "v1.10.0" || report.environment.os !== "darwin-arm64" || coverage.painted <= 0 || coverage.failed > 0) process.exitCode = 1;
+          console.log(JSON.stringify({version:report.sakutto.tag, os:report.environment.os, chromium:report.browser.version, ...coverage}));'
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: macos-arxiv-smoke
+          path: bench/results/arxiv/macos-*/
+          if-no-files-found: ignore
